@@ -82,8 +82,10 @@ class LureGenerator:
         link_url: str | None = None,
         template_name: str | None = None,
         template_params: dict[str, Any] | None = None,
-    ) -> LureArtifact:
+    ) -> list[LureArtifact]:
         """Generate a lure artifact from a template.
+
+        Returns a single-element list; the orchestrator iterates the result.
 
         Args:
             target_name: The target person's name.
@@ -104,6 +106,9 @@ class LureGenerator:
         if not template:
             raise ValueError(f"Unknown template: {template_name}")
 
+        # Generate lure ID up front so it can seed the default link URL.
+        lure_id = f"lure-{uuid.uuid4().hex[:8].upper()}"
+
         # Build personalization dict
         personalization = {
             "target_name": target_name,
@@ -113,7 +118,7 @@ class LureGenerator:
             "target_location": target_location or "San Francisco, CA",
             "position": "Senior Engineer",
             "skills": "Python, JavaScript, and system design",
-            "link_url": link_url or self.base_url + "/lure/" + self.lure_id,
+            "link_url": link_url or self.base_url + "/lure/" + lure_id,
             "invoice_id": f"INV-{uuid.uuid4().hex[:8].upper()}",
             "invoice_amount": f"{1000 + len(target_name) * 100:.0f}",
             "due_date": datetime.now().strftime("%B %d, %Y"),
@@ -159,9 +164,6 @@ class LureGenerator:
             "delivery_method": "email",
         }
 
-        # Generate lure ID
-        lure_id = f"lure-{uuid.uuid4().hex[:8].upper()}"
-
         artifact = LureArtifact(
             lure_id=lure_id,
             template_name=template_name,
@@ -191,8 +193,7 @@ class LureGenerator:
         """
         artifacts = []
         for template_name in self._templates.keys():
-            artifact = self.generate(target_name=target_name, template_name=template_name, **kwargs)
-            artifacts.append(artifact)
+            artifacts.extend(self.generate(target_name=target_name, template_name=template_name, **kwargs))
         return artifacts
 
 
