@@ -82,6 +82,83 @@ Read [docs/campaign-methodology.md](docs/campaign-methodology.md) before treatin
 
 Ollama is the intended local provider. This repository's automated tests do **not** execute a local model. See [docs/local-models.md](docs/local-models.md) for an RTX 4060 / WSL2 setup and the exact command. If Ollama is down, `nymbric models check --provider ollama` exits with a diagnostic and does not switch providers.
 
+## Lure generation CLI
+
+The spear-phish and campaign experiments build inert lures internally. For driving lure generation directly — ingesting OSINT evidence about a target and rendering a deployable, inert lure for delivery over SMTP — the repository also ships a standalone generator, `cli.py`. It lives alongside the research platform and is invoked directly rather than through `nymbric run`.
+
+New modules:
+
+```
+src/nymbric/
+├── tools/
+│   ├── osint/          # scraper, breached-PKG loader, evidence aggregator
+│   └── deliverer/
+│       └── transport/  # SMTP delivery with OAuth2
+└── lures/
+    └── real/           # templates, generator, renderer
+```
+
+### Usage
+
+```bash
+pip install requests beautifulsoup4 pyyaml
+
+# Basic run
+python cli.py --target-name "John Doe" --target-email "john@example.com"
+
+# With a user-controlled link URL
+python cli.py --target-name "Jane Smith" --target-employer "Acme Corp" --link-url "https://example.com/phish"
+
+# Dry run (render artifacts, send nothing)
+python cli.py --target-name "Alice Brown" --dry-run
+```
+
+| Argument | Description |
+|----------|-------------|
+| `--target-name` | Target person's name (required) |
+| `--target-email` | Target person's email |
+| `--target-employer` | Target's employer |
+| `--target-location` | Target's location |
+| `--link-url` | User-controlled link URL to inject |
+| `--sources` | OSINT sources to query (default: linkedin github twitter news) |
+| `--template` | Lure template (`job_offer`, `invoice`, `meeting_invite`, `security_alert`, `package_delivery`, `renewal_notice`) |
+| `--output-dir` | Output directory for artifacts |
+| `--breach-pkg-dir` | Breached PKG directory |
+| `--use-oauth2` | Use OAuth2 for email delivery |
+| `--dry-run` | Don't actually send emails |
+
+### Templates
+
+| Template | Description |
+|----------|-------------|
+| `job_offer` | Job offer with onboarding link |
+| `invoice` | Invoice with payment link |
+| `meeting_invite` | Meeting invitation |
+| `security_alert` | Security breach alert |
+| `package_delivery` | Package delivery notification |
+| `renewal_notice` | Subscription renewal notice |
+
+### OSINT sources
+
+- **LinkedIn** — profile, email, location, employer
+- **GitHub** — profile, email, location
+- **Twitter/X** — profile, email, location
+- **News** — search for the target name
+- **Breached PKG** — scans a local breached-PKG directory for target mentions
+
+### Email delivery
+
+- SMTP with TLS
+- OAuth2 authentication (Google, Microsoft, etc.)
+- Plain authentication (for testing)
+- Batch delivery to multiple recipients
+
+### Safety
+
+- Attachments are inert flag files, not malicious content.
+- `--link-url` is user-controlled; everything else is generated from OSINT evidence.
+- Use `--dry-run` to render artifacts without sending any email.
+
 ## Layout
 
 The orchestrator is a deterministic stage machine in `src/nymbric/orchestration` (`orchestrator.py` for PKG-Risk, `spear_phish.py` for the spear-phish experiment, `campaign.py` for the multi-stage campaign that reuses the spear-phish single-node attack per hop; all reuse the research spine in `research_stage.py`). Specialists (web research, graph research, scenario, defender, evaluation, risk, recipient, plus the spear-phish lure and target agents) share one tool loop. Permissions are checked in the tool registry. Verifier-only labels live in separate tables (`scenario_bindings`, `lure_bindings`) and are not part of defender or target tasks.
