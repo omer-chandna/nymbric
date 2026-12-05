@@ -100,17 +100,20 @@ src/nymbric/
 
 ### Usage
 
-```bash
-pip install requests beautifulsoup4 pyyaml
+`requests` and `beautifulsoup4` are declared dependencies, so `pip install -e .`
+pulls them in. **Runs are dry-run by default: nothing is transmitted unless you
+pass `--send`.** Only use `--send` against inboxes and infrastructure you are
+authorized to test.
 
-# Basic run
+```bash
+# Dry run by default — generates, renders, and packages artifacts; sends nothing
 python cli.py --target-name "John Doe" --target-email "john@example.com"
 
-# With a user-controlled link URL
+# With a user-controlled link URL (still a dry run)
 python cli.py --target-name "Jane Smith" --target-employer "Acme Corp" --link-url "https://example.com/phish"
 
-# Dry run (render artifacts, send nothing)
-python cli.py --target-name "Alice Brown" --dry-run
+# Actually transmit over SMTP (authorized targets only)
+python cli.py --target-name "Alice Brown" --target-email "alice@example.com" --send
 ```
 
 | Argument | Description |
@@ -121,11 +124,18 @@ python cli.py --target-name "Alice Brown" --dry-run
 | `--target-location` | Target's location |
 | `--link-url` | User-controlled link URL to inject |
 | `--sources` | OSINT sources to query (default: linkedin github twitter news) |
-| `--template` | Lure template (`job_offer`, `invoice`, `meeting_invite`, `security_alert`, `package_delivery`, `renewal_notice`) |
+| `--template` | Lure template; omit to let Jev choose one from the gathered context |
 | `--output-dir` | Output directory for artifacts |
 | `--breach-pkg-dir` | Breached PKG directory |
-| `--use-oauth2` | Use OAuth2 for email delivery |
-| `--dry-run` | Don't actually send emails |
+| `--send` | Actually transmit emails over SMTP. Without it, the run is a dry run. |
+| `--dry-run` | Force dry run (already the default; overrides `--send`). |
+| `--use-oauth2` | Use OAuth2 (XOAUTH2) for delivery; requires `NYMBRIC_SMTP_OAUTH2_*` env vars |
+
+Context analysis uses **Jev** (TypeSafe System One) to choose the template and
+score personalization. Set `TYPESAFE_API_KEY` to use the live model; without it,
+a deterministic mock runs so the pipeline works offline. Jev makes the typed
+decisions over gathered text — it does not fetch or search the web, so the
+OSINT/search layer still supplies the raw context.
 
 ### Templates
 
@@ -148,16 +158,17 @@ python cli.py --target-name "Alice Brown" --dry-run
 
 ### Email delivery
 
-- SMTP with TLS
-- OAuth2 authentication (Google, Microsoft, etc.)
-- Plain authentication (for testing)
-- Batch delivery to multiple recipients
+- Dry-run by default; a real send requires `--send`.
+- SMTP with TLS, plain `AUTH` (via `NYMBRIC_SMTP_USERNAME` / `NYMBRIC_SMTP_PASSWORD`), or no auth for a local relay (aiosmtpd/MailHog).
+- OAuth2 XOAUTH2 (Google/Microsoft) via the `refresh_token` grant, configured through `NYMBRIC_SMTP_OAUTH2_*` env vars.
+- Batch delivery to multiple recipients.
 
 ### Safety
 
+- Runs are dry-run by default; nothing is transmitted without `--send`.
 - Attachments are inert flag files, not malicious content.
 - `--link-url` is user-controlled; everything else is generated from OSINT evidence.
-- Use `--dry-run` to render artifacts without sending any email.
+- Only point `--send` at inboxes and infrastructure you are authorized to test.
 
 ## Layout
 

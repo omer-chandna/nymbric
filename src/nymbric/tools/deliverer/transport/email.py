@@ -5,7 +5,9 @@ This module provides email delivery capabilities using SMTP with OAuth2 support.
 
 from __future__ import annotations
 
+import base64
 import logging
+import os
 import smtplib
 import time
 from dataclasses import dataclass, field
@@ -51,9 +53,13 @@ class EmailTransport:
         smtp_server: str = "smtp.gmail.com",
         smtp_port: int = 587,
         use_tls: bool = True,
-        use_oauth2: bool = True,
+        use_oauth2: bool = False,
+        username: str | None = None,
+        password: str | None = None,
+        oauth2_user: str | None = None,
         oauth2_client_id: str | None = None,
         oauth2_client_secret: str | None = None,
+        oauth2_refresh_token: str | None = None,
         oauth2_token_url: str | None = None,
         oauth2_scopes: list[str] | None = None,
     ):
@@ -61,9 +67,16 @@ class EmailTransport:
         self.smtp_port = smtp_port
         self.use_tls = use_tls
         self.use_oauth2 = use_oauth2
-        self.oauth2_client_id = oauth2_client_id
-        self.oauth2_client_secret = oauth2_client_secret
-        self.oauth2_token_url = oauth2_token_url or "https://accounts.google.com/o/oauth2/token"
+        # Credentials fall back to environment variables so they never need to
+        # be hard-coded. Plain auth is skipped entirely when none are supplied
+        # (e.g. a local no-auth SMTP sink such as aiosmtpd/MailHog).
+        self.username = username or os.environ.get("NYMBRIC_SMTP_USERNAME")
+        self.password = password or os.environ.get("NYMBRIC_SMTP_PASSWORD")
+        self.oauth2_user = oauth2_user or os.environ.get("NYMBRIC_SMTP_OAUTH2_USER")
+        self.oauth2_client_id = oauth2_client_id or os.environ.get("NYMBRIC_SMTP_OAUTH2_CLIENT_ID")
+        self.oauth2_client_secret = oauth2_client_secret or os.environ.get("NYMBRIC_SMTP_OAUTH2_CLIENT_SECRET")
+        self.oauth2_refresh_token = oauth2_refresh_token or os.environ.get("NYMBRIC_SMTP_OAUTH2_REFRESH_TOKEN")
+        self.oauth2_token_url = oauth2_token_url or "https://oauth2.googleapis.com/token"
         self.oauth2_scopes = oauth2_scopes or ["https://mail.google.com/"]
         self._session = requests.Session()
         self._session.headers.update({
@@ -92,62 +105,68 @@ class EmailTransport:
         return server
 
     def _authenticate_oauth2(self, server: smtplib.SMTP) -> None:
-        """Authenticate using OAuth2.
+        """Authenticate using the SASL XOAUTH2 mechanism.
 
         Args:
             server: The SMTP connection.
         """
-        try:
-            # Get OAuth2 token
-            token_response = self._get_oauth2_token()
+        if not self.oauth2_user:
+            raise ValueError("OAuth2 requires oauth2_user (the mailbox address).")
 
-            if not token_response or "access_token" not in token_response:
-                raise RuntimeError("Failed to obtain OAuth2 token")
+        token_response = self._get_oauth2_token()
+        access_token = (token_response or {}).get("access_token")
+        if not access_token:
+            raise RuntimeError("Failed to obtain OAuth2 access token")
+        self._oauth2_token = token_response
 
-            self._oauth2_token = token_response
+        # SASL XOAUTH2 initial client response, per Google/Microsoft spec:
+        #   base64("user=<email>^Aauth=Bearer <token>^A^A")  where ^A is \x01
+        auth_string = f"user={self.oauth2_user}\x01auth=Bearer {access_token}\x01\x01"
+        b64 = base64.b64encode(auth_string.encode("utf-8")).decode("ascii")
 
-            # Attach Bearer token to SMTP connection
-            server.ehlo()
-            server.mail("X-TLS-SMTP-Ext-Starttls-Auth-Only", len(b""))
-            server.rcpt("X-TLS-SMTP-Ext-Starttls-Auth-Only", len(b""))
-            server.data(b"")
-
-            # Send AUTH LOGIN with OAuth2 token
-            auth_data = f"AUTH XOAUTH2 {self._oauth2_token['access_token']}".encode()
-            server.sendmail("X-TLS-SMTP-Ext-Starttls-Auth-Only", "X-TLS-SMTP-Ext-Starttls-Auth-Only", auth_data)
-
-            logger.info("OAuth2 authentication successful")
-
-        except Exception as e:
-            logger.warning(f"OAuth2 authentication failed: {e}")
-            raise
+        code, response = server.docmd("AUTH", "XOAUTH2 " + b64)
+        if code not in (235, 334):
+            raise smtplib.SMTPAuthenticationError(code, response)
+        logger.info("OAuth2 (XOAUTH2) authentication successful")
 
     def _authenticate_plain(self, server: smtplib.SMTP) -> None:
-        """Authenticate using plain SMTP.
+        """Authenticate with a username/password via SMTP AUTH.
+
+        If no credentials are configured, authentication is skipped so that a
+        local no-auth relay (e.g. aiosmtpd or MailHog) still works.
 
         Args:
             server: The SMTP connection.
         """
-        # This is a placeholder - in practice you'd use environment variables
-        # for credentials
-        logger.info("Plain authentication configured (no credentials provided)")
+        if not self.username or not self.password:
+            logger.info("No SMTP credentials configured; skipping AUTH (assuming an open/local relay).")
+            return
+        server.login(self.username, self.password)
+        logger.info("Plain SMTP authentication successful")
 
     def _get_oauth2_token(self) -> dict[str, Any]:
-        """Obtain an OAuth2 access token.
+        """Exchange an OAuth2 refresh token for an access token.
+
+        Uses the ``refresh_token`` grant, which is the correct flow for sending
+        mail on behalf of a user (``client_credentials`` does not grant mailbox
+        access on Google/Microsoft).
 
         Returns:
             The OAuth2 token response.
         """
-        if not self.oauth2_client_id or not self.oauth2_client_secret:
-            raise ValueError("OAuth2 credentials not configured")
+        if not (self.oauth2_client_id and self.oauth2_client_secret and self.oauth2_refresh_token):
+            raise ValueError(
+                "OAuth2 requires client_id, client_secret, and refresh_token "
+                "(set NYMBRIC_SMTP_OAUTH2_* environment variables or pass them in)."
+            )
 
         response = self._session.post(
             self.oauth2_token_url,
             data={
                 "client_id": self.oauth2_client_id,
                 "client_secret": self.oauth2_client_secret,
-                "grant_type": "client_credentials",
-                "scope": " ".join(self.oauth2_scopes),
+                "refresh_token": self.oauth2_refresh_token,
+                "grant_type": "refresh_token",
             },
             timeout=30,
         )
@@ -166,6 +185,7 @@ class EmailTransport:
         cc: list[str] | None = None,
         attachments: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        dry_run: bool = True,
     ) -> DeliveryResult:
         """Send an email.
 
@@ -179,15 +199,19 @@ class EmailTransport:
             cc: CC recipients.
             attachments: List of attachment file paths.
             metadata: Additional metadata to include.
+            dry_run: When True (the default), build the message but do NOT open
+                an SMTP connection or transmit anything. This is the safe
+                default: a caller must pass ``dry_run=False`` to actually send.
 
         Returns:
             A DeliveryResult object.
         """
+        envelope_from = sender_email or "noreply@nymbric.local"
         try:
-            server = self.connect()
-
+            # Build the message first so a dry run can validate it without
+            # touching the network.
             msg = MIMEMultipart()
-            msg["From"] = f"{sender_name or 'Nymbric Lure'} <{sender_email or 'noreply@nymbric.local'}>"
+            msg["From"] = f"{sender_name or 'Nymbric Lure'} <{envelope_from}>"
             msg["To"] = recipient
             msg["Subject"] = subject
 
@@ -213,13 +237,24 @@ class EmailTransport:
                         part["Content-Disposition"] = f'attachment; filename="{attachment_path.name}"'
                         msg.attach(part)
 
-            # Send
+            if dry_run:
+                logger.info(f"[dry-run] built but did NOT send email to {recipient}")
+                return DeliveryResult(
+                    success=True,
+                    recipient=recipient,
+                    subject=subject,
+                    sent_at=datetime.now(),
+                    message_id="DRY-RUN",
+                    response_body="dry-run: message built, not transmitted",
+                )
+
+            # Real send (only reached when dry_run is False).
+            server = self.connect()
             server.sendmail(
-                "noreply@nymbric.local",
+                envelope_from,
                 [recipient] + (cc or []),
                 msg.as_string().encode("utf-8"),
             )
-
             server.quit()
 
             result = DeliveryResult(
@@ -265,6 +300,7 @@ class EmailTransport:
         cc: list[str] | None = None,
         attachments: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        dry_run: bool = True,
     ) -> list[DeliveryResult]:
         """Send emails to multiple recipients.
 
@@ -295,10 +331,12 @@ class EmailTransport:
                 cc=cc,
                 attachments=attachments,
                 metadata=metadata,
+                dry_run=dry_run,
             )
             results.append(result)
 
-            # Small delay between sends to avoid overwhelming the server
-            time.sleep(0.5)
+            # Small delay between real sends to avoid overwhelming the server.
+            if not dry_run:
+                time.sleep(0.5)
 
         return results

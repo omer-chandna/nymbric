@@ -47,12 +47,22 @@ Examples:
                         help="Lure template to use")
     parser.add_argument("--output-dir", default="lure_artifacts", help="Output directory for artifacts")
     parser.add_argument("--breach-pkg-dir", default="breached_pkgs", help="Breached PKG directory")
-    parser.add_argument("--use-oauth2", action="store_true", default=True, help="Use OAuth2 for email delivery")
+    parser.add_argument("--use-oauth2", action="store_true", default=False,
+                        help="Use OAuth2 (XOAUTH2) for email delivery. Requires NYMBRIC_SMTP_OAUTH2_* env vars. "
+                             "Default is plain SMTP AUTH (or no auth for a local relay).")
     parser.add_argument("--oauth2-client-id", help="OAuth2 client ID")
     parser.add_argument("--oauth2-client-secret", help="OAuth2 client secret")
-    parser.add_argument("--dry-run", action="store_true", help="Don't actually send emails")
+    parser.add_argument("--dry-run", action="store_true", default=False,
+                        help="Explicitly force dry-run (no emails sent). This is already the default.")
+    parser.add_argument("--send", action="store_true", default=False,
+                        help="Actually transmit emails over SMTP. Without this flag the run is a dry-run "
+                             "and nothing is sent. Only use against inboxes/infrastructure you are authorized to test.")
 
     args = parser.parse_args()
+
+    # Safe by default: a real send requires an explicit --send and is overridden
+    # by --dry-run if both are given.
+    dry_run = args.dry_run or not args.send
 
     orchestrator = LureOrchestrator(
         output_dir=args.output_dir,
@@ -68,11 +78,13 @@ Examples:
         link_url=args.link_url,
         sources=args.sources,
         template_name=args.template,
+        dry_run=dry_run,
     )
 
     print(f"\n{'='*60}")
     print(f"  Nymbric Lure Framework - Run Complete")
     print(f"{'='*60}")
+    print(f"  Mode:          {'DRY-RUN (nothing sent)' if dry_run else 'LIVE SEND'}")
     print(f"  Target:        {result.target_name}")
     print(f"  Success:       {result.success}")
     print(f"  Error:         {result.error or 'None'}")
